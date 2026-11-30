@@ -13,38 +13,6 @@
 
 namespace pyreth::server {
 
-namespace {
-
-/**
- * @struct WsConnHolder
- * @brief Ensures drogon::WebSocketConnectionPtr is cleanly released on the Drogon IO loop thread,
- * preventing cross-thread destruction and data races on internal connection state.
- */
-struct WsConnHolder {
-  drogon::WebSocketConnectionPtr conn;
-
-  explicit WsConnHolder(drogon::WebSocketConnectionPtr c) noexcept : conn(std::move(c)) {}
-  ~WsConnHolder() {
-    if (conn) {
-      if (drogon::app().isRunning() && drogon::app().getLoop()) {
-        drogon::app().getLoop()->queueInLoop([c = std::move(conn)]() mutable { c.reset(); });
-      } else {
-        conn.reset();
-      }
-    }
-  }
-
-  WsConnHolder(WsConnHolder&&) noexcept = default;
-  WsConnHolder& operator=(WsConnHolder&&) noexcept = default;
-  WsConnHolder(const WsConnHolder&) = delete;
-  WsConnHolder& operator=(const WsConnHolder&) = delete;
-
-  drogon::WebSocketConnection* operator->() const noexcept { return conn.get(); }
-  explicit operator bool() const noexcept { return conn != nullptr; }
-};
-
-}  // namespace
-
 std::string formatSSEEvent(std::string_view event, std::string_view data) {
   std::string frame;
   frame.reserve(event.size() + data.size() + 16);
@@ -111,6 +79,25 @@ public:
       return;
     }
 
+    auto* io_loop = trantor::EventLoop::getEventLoopOfCurrentThread();
+    if (!io_loop) {
+      io_loop = drogon::app().getLoop();
+    }
+    std::weak_ptr<drogon::WebSocketConnection> weak_conn(wsConnPtr);
+
+    auto send_on_io_loop = [io_loop, weak_conn](std::string payload,
+                                                drogon::WebSocketMessageType msg_type) {
+      if (io_loop && io_loop->isRunning()) {
+        io_loop->runInLoop([weak_conn, data = std::move(payload), msg_type]() {
+          if (auto conn = weak_conn.lock()) {
+            if (conn->connected()) {
+              conn->send(data.data(), data.size(), msg_type);
+            }
+          }
+        });
+      }
+    };
+
     // Binary frame handling
     if (type == drogon::WebSocketMessageType::Binary) {
       auto msg_holder = std::make_shared<std::string>(std::move(message));
@@ -129,20 +116,15 @@ public:
       std::vector<Tensor> input_tensors;
       input_tensors.push_back(std::move(tensor_res.value()));
 
-      auto submit_res =
-          thread_pool->submit([holder = WsConnHolder(wsConnPtr), session,
-                               tensors = std::move(input_tensors), msg_holder]() mutable {
-            if (!holder) {
-              return;
-            }
-
+      auto submit_res = thread_pool->submit(
+          [send_on_io_loop, session, tensors = std::move(input_tensors), msg_holder]() mutable {
             auto run_res = session->run(tensors);
             if (!run_res.isOk()) {
               Json::Value err;
               err["error"] = std::string(run_res.error().message());
               Json::StreamWriterBuilder writer;
               writer["indentation"] = "";
-              holder->send(Json::writeString(writer, err));
+              send_on_io_loop(Json::writeString(writer, err), drogon::WebSocketMessageType::Text);
               return;
             }
 
@@ -152,7 +134,7 @@ public:
               err["error"] = "Model produced no outputs";
               Json::StreamWriterBuilder writer;
               writer["indentation"] = "";
-              holder->send(Json::writeString(writer, err));
+              send_on_io_loop(Json::writeString(writer, err), drogon::WebSocketMessageType::Text);
               return;
             }
 
@@ -162,13 +144,14 @@ public:
               err["error"] = std::string(ser_bin.error().message());
               Json::StreamWriterBuilder writer;
               writer["indentation"] = "";
-              holder->send(Json::writeString(writer, err));
+              send_on_io_loop(Json::writeString(writer, err), drogon::WebSocketMessageType::Text);
               return;
             }
 
             const auto& bin_data = ser_bin.value();
-            holder->send(reinterpret_cast<const char*>(bin_data.data()), bin_data.size(),
-                         drogon::WebSocketMessageType::Binary);
+            std::string bin_payload(reinterpret_cast<const char*>(bin_data.data()),
+                                    bin_data.size());
+            send_on_io_loop(std::move(bin_payload), drogon::WebSocketMessageType::Binary);
           });
       (void)submit_res;
       return;
@@ -176,55 +159,54 @@ public:
 
     // Text / JSON frame handling
     std::string msg_copy = std::move(message);
-    auto submit_res = thread_pool->submit([holder = WsConnHolder(wsConnPtr), session, memory_pool,
-                                           model_name, body = std::move(msg_copy)]() mutable {
-      if (!holder) {
-        return;
-      }
+    auto submit_res = thread_pool->submit(
+        [send_on_io_loop, session, memory_pool, model_name, body = std::move(msg_copy)]() mutable {
+          auto lease = memory_pool->acquire();
+          ArenaAllocator& arena = lease.get();
 
-      auto lease = memory_pool->acquire();
-      ArenaAllocator& arena = lease.get();
+          auto req_res = parseKServeRequest(body, arena);
+          if (!req_res.isOk()) {
+            Json::Value err;
+            err["error"] = std::string(req_res.error().message());
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            send_on_io_loop(Json::writeString(writer, err), drogon::WebSocketMessageType::Text);
+            return;
+          }
 
-      auto req_res = parseKServeRequest(body, arena);
-      if (!req_res.isOk()) {
-        Json::Value err;
-        err["error"] = std::string(req_res.error().message());
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "";
-        holder->send(Json::writeString(writer, err));
-        return;
-      }
+          auto tensors = req_res.value().extractTensors();
 
-      auto tensors = req_res.value().extractTensors();
+          auto run_res = session->run(tensors);
+          if (!run_res.isOk()) {
+            Json::Value err;
+            err["error"] = std::string(run_res.error().message());
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            send_on_io_loop(Json::writeString(writer, err), drogon::WebSocketMessageType::Text);
+            return;
+          }
 
-      auto run_res = session->run(tensors);
-      if (!run_res.isOk()) {
-        Json::Value err;
-        err["error"] = std::string(run_res.error().message());
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "";
-        holder->send(Json::writeString(writer, err));
-        return;
-      }
+          auto out_names = session->getOutputNames();
+          auto ser_res = serializeKServeResponse(model_name, out_names, run_res.value(), "1");
+          if (!ser_res.isOk()) {
+            Json::Value err;
+            err["error"] = std::string(ser_res.error().message());
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            send_on_io_loop(Json::writeString(writer, err), drogon::WebSocketMessageType::Text);
+            return;
+          }
 
-      auto out_names = session->getOutputNames();
-      auto ser_res = serializeKServeResponse(model_name, out_names, run_res.value(), "1");
-      if (!ser_res.isOk()) {
-        Json::Value err;
-        err["error"] = std::string(ser_res.error().message());
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "";
-        holder->send(Json::writeString(writer, err));
-        return;
-      }
-
-      holder->send(ser_res.value(), drogon::WebSocketMessageType::Text);
-    });
+          send_on_io_loop(std::move(ser_res.value()), drogon::WebSocketMessageType::Text);
+        });
     (void)submit_res;
   }
 
   void handleNewConnection(const drogon::HttpRequestPtr& req,
                            const drogon::WebSocketConnectionPtr& wsConnPtr) override {
+    if (wsConnPtr) {
+      wsConnPtr->disablePing();
+    }
     // Path format: /v1/models/{model_name}/ws
     std::string path = req->path();
     std::string prefix = "/v1/models/";
@@ -235,7 +217,9 @@ public:
       model_name = path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
     }
 
-    wsConnPtr->setContext(std::make_shared<std::string>(model_name));
+    if (wsConnPtr) {
+      wsConnPtr->setContext(std::make_shared<std::string>(model_name));
+    }
   }
 
   void handleConnectionClosed(const drogon::WebSocketConnectionPtr& /*wsConnPtr*/) override {}

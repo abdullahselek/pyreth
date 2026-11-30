@@ -608,40 +608,56 @@ private:
 
     auto body = std::string(req->body());
 
-    auto resp = drogon::HttpResponse::newAsyncStreamResponse(
-        [session, body = std::move(body)](drogon::ResponseStreamPtr stream) {
-          auto* active = activeInstance().load(std::memory_order_acquire);
-          if (!active) {
-            return;
-          }
-          auto submit_res = active->threadPool().submit([session, body = std::move(body),
-                                                         stream = std::move(stream)]() mutable {
-            // Stream incremental step tokens/chunks
-            for (int step = 0; step < 3; ++step) {
-              Json::Value step_data;
-              step_data["step"] = step;
-              step_data["token"] = "step_" + std::to_string(step);
-              Json::StreamWriterBuilder writer;
-              writer["indentation"] = "";
-              std::string frame = formatSSEEvent("step", Json::writeString(writer, step_data));
-              if (!stream->send(frame)) {
-                return;
+    auto resp = drogon::HttpResponse::newAsyncStreamResponse([session, body = std::move(body)](
+                                                                 drogon::ResponseStreamPtr stream) {
+      auto* active = activeInstance().load(std::memory_order_acquire);
+      if (!active) {
+        return;
+      }
+      auto* io_loop = trantor::EventLoop::getEventLoopOfCurrentThread();
+      if (!io_loop) {
+        io_loop = drogon::app().getLoop();
+      }
+      auto stream_holder = std::make_shared<drogon::ResponseStreamPtr>(std::move(stream));
+      auto submit_res = active->threadPool().submit([session, body = std::move(body), io_loop,
+                                                     stream_holder]() mutable {
+        auto send_chunk_on_loop = [io_loop, stream_holder](std::string chunk, bool close_after) {
+          if (io_loop && io_loop->isRunning()) {
+            io_loop->runInLoop([stream_holder, data = std::move(chunk), close_after]() {
+              if (*stream_holder) {
+                if (!(*stream_holder)->send(data) || close_after) {
+                  (*stream_holder)->close();
+                  stream_holder->reset();
+                }
               }
-              std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
+            });
+          }
+        };
 
-            // Terminal event frame
-            Json::Value done_data;
-            done_data["status"] = "finished";
-            Json::StreamWriterBuilder writer;
-            writer["indentation"] = "";
-            std::string done_frame = formatSSEEvent("done", Json::writeString(writer, done_data));
-            if (stream->send(done_frame)) {
-              stream->close();
-            }
-          });
-          (void)submit_res;
-        });
+        // Stream incremental step tokens/chunks
+        for (int step = 0; step < 3; ++step) {
+          Json::Value step_data;
+          step_data["step"] = step;
+          step_data["token"] = "step_" + std::to_string(step);
+          Json::StreamWriterBuilder writer;
+          writer["indentation"] = "";
+          std::string frame = formatSSEEvent("step", Json::writeString(writer, step_data));
+          send_chunk_on_loop(std::move(frame), false);
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        // Terminal event frame
+        Json::Value done_data;
+        done_data["status"] = "finished";
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        std::string done_frame = formatSSEEvent("done", Json::writeString(writer, done_data));
+        send_chunk_on_loop(std::move(done_frame), true);
+      });
+      if (!submit_res.isOk() && io_loop && io_loop->isRunning()) {
+        io_loop->runInLoop([stream_holder]() { stream_holder->reset(); });
+      }
+    });
 
     resp->setContentTypeCodeAndCustomString(drogon::CT_CUSTOM, "text/event-stream");
     resp->addHeader("Cache-Control", "no-cache");
@@ -700,74 +716,93 @@ private:
 
     CustomHttpRequest custom_req(meth, req->path(), std::string(req->body()), std::move(headers));
 
-    auto submit_res = pool_->submit([this, session, builder, custom_req = std::move(custom_req),
-                                     cb = std::move(callback)]() mutable {
-      auto lease = memory_pool_.acquire();
-      ArenaAllocator& arena = lease.get();
+    auto* io_loop = trantor::EventLoop::getEventLoopOfCurrentThread();
+    if (!io_loop) {
+      io_loop = drogon::app().getLoop();
+    }
+    auto cb_holder =
+        std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
 
-      std::vector<Tensor> input_tensors;
-      if (builder.preprocessFn()) {
-        auto prep_res = builder.preprocessFn()(custom_req, arena);
-        if (!prep_res.isOk()) {
+    auto send_on_loop = [io_loop, cb_holder](const drogon::HttpResponsePtr& resp) {
+      if (io_loop && io_loop->isRunning()) {
+        io_loop->runInLoop([cb_holder, resp]() {
+          if (*cb_holder) {
+            auto fn = std::move(*cb_holder);
+            *cb_holder = nullptr;
+            fn(resp);
+          }
+        });
+      }
+    };
+
+    auto submit_res = pool_->submit(
+        [this, session, builder, custom_req = std::move(custom_req), send_on_loop]() mutable {
+          auto lease = memory_pool_.acquire();
+          ArenaAllocator& arena = lease.get();
+
+          std::vector<Tensor> input_tensors;
+          if (builder.preprocessFn()) {
+            auto prep_res = builder.preprocessFn()(custom_req, arena);
+            if (!prep_res.isOk()) {
+              auto resp = drogon::HttpResponse::newHttpResponse();
+              resp->setStatusCode(drogon::k422UnprocessableEntity);
+              resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+              Json::Value err;
+              err["error"] = std::string(prep_res.error().message());
+              Json::StreamWriterBuilder writer;
+              writer["indentation"] = "";
+              resp->setBody(Json::writeString(writer, err));
+              send_on_loop(resp);
+              return;
+            }
+            input_tensors = std::move(prep_res.value());
+          }
+
+          std::vector<Tensor> output_tensors;
+          if (session) {
+            auto run_res = session->run(input_tensors);
+            if (!run_res.isOk()) {
+              auto resp = drogon::HttpResponse::newHttpResponse();
+              resp->setStatusCode(drogon::k500InternalServerError);
+              resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+              Json::Value err;
+              err["error"] = std::string(run_res.error().message());
+              Json::StreamWriterBuilder writer;
+              writer["indentation"] = "";
+              resp->setBody(Json::writeString(writer, err));
+              send_on_loop(resp);
+              return;
+            }
+            output_tensors = std::move(run_res.value());
+          }
+
+          CustomHttpResponse custom_resp(200);
+          if (builder.postprocessFn()) {
+            auto post_res = builder.postprocessFn()(output_tensors, custom_req);
+            if (!post_res.isOk()) {
+              auto resp = drogon::HttpResponse::newHttpResponse();
+              resp->setStatusCode(drogon::k500InternalServerError);
+              resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+              Json::Value err;
+              err["error"] = std::string(post_res.error().message());
+              Json::StreamWriterBuilder writer;
+              writer["indentation"] = "";
+              resp->setBody(Json::writeString(writer, err));
+              send_on_loop(resp);
+              return;
+            }
+            custom_resp = std::move(post_res.value());
+          }
+
           auto resp = drogon::HttpResponse::newHttpResponse();
-          resp->setStatusCode(drogon::k422UnprocessableEntity);
-          resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-          Json::Value err;
-          err["error"] = std::string(prep_res.error().message());
-          Json::StreamWriterBuilder writer;
-          writer["indentation"] = "";
-          resp->setBody(Json::writeString(writer, err));
-          cb(resp);
-          return;
-        }
-        input_tensors = std::move(prep_res.value());
-      }
-
-      std::vector<Tensor> output_tensors;
-      if (session) {
-        auto run_res = session->run(input_tensors);
-        if (!run_res.isOk()) {
-          auto resp = drogon::HttpResponse::newHttpResponse();
-          resp->setStatusCode(drogon::k500InternalServerError);
-          resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-          Json::Value err;
-          err["error"] = std::string(run_res.error().message());
-          Json::StreamWriterBuilder writer;
-          writer["indentation"] = "";
-          resp->setBody(Json::writeString(writer, err));
-          cb(resp);
-          return;
-        }
-        output_tensors = std::move(run_res.value());
-      }
-
-      CustomHttpResponse custom_resp(200);
-      if (builder.postprocessFn()) {
-        auto post_res = builder.postprocessFn()(output_tensors, custom_req);
-        if (!post_res.isOk()) {
-          auto resp = drogon::HttpResponse::newHttpResponse();
-          resp->setStatusCode(drogon::k500InternalServerError);
-          resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-          Json::Value err;
-          err["error"] = std::string(post_res.error().message());
-          Json::StreamWriterBuilder writer;
-          writer["indentation"] = "";
-          resp->setBody(Json::writeString(writer, err));
-          cb(resp);
-          return;
-        }
-        custom_resp = std::move(post_res.value());
-      }
-
-      auto resp = drogon::HttpResponse::newHttpResponse();
-      resp->setStatusCode(static_cast<drogon::HttpStatusCode>(custom_resp.statusCode()));
-      resp->setContentTypeCodeAndCustomString(drogon::CT_CUSTOM, custom_resp.contentType());
-      resp->setBody(custom_resp.body());
-      for (const auto& [hk, hv] : custom_resp.headers()) {
-        resp->addHeader(hk, hv);
-      }
-      cb(resp);
-    });
+          resp->setStatusCode(static_cast<drogon::HttpStatusCode>(custom_resp.statusCode()));
+          resp->setContentTypeCodeAndCustomString(drogon::CT_CUSTOM, custom_resp.contentType());
+          resp->setBody(custom_resp.body());
+          for (const auto& [hk, hv] : custom_resp.headers()) {
+            resp->addHeader(hk, hv);
+          }
+          send_on_loop(resp);
+        });
     (void)submit_res;
   }
 
@@ -914,7 +949,11 @@ private:
             Json::StreamWriterBuilder writer;
             writer["indentation"] = "";
             resp->setBody(Json::writeString(writer, err));
-            (*cb)(resp);
+            if (*cb) {
+              auto fn = std::move(*cb);
+              *cb = nullptr;
+              fn(resp);
+            }
           }
         });
       }
@@ -925,13 +964,12 @@ private:
             if (timer_id != trantor::TimerId{}) {
               loop->invalidateTimer(timer_id);
             }
-            (*cb)(resp);
+            if (*cb) {
+              auto fn = std::move(*cb);
+              *cb = nullptr;
+              fn(resp);
+            }
           });
-        } else {
-          if (loop && timer_id != trantor::TimerId{}) {
-            loop->invalidateTimer(timer_id);
-          }
-          (*cb)(resp);
         }
       };
 
@@ -1307,7 +1345,11 @@ private:
           Json::StreamWriterBuilder writer;
           writer["indentation"] = "";
           resp->setBody(Json::writeString(writer, err));
-          (*cb)(resp);
+          if (*cb) {
+            auto fn = std::move(*cb);
+            *cb = nullptr;
+            fn(resp);
+          }
         }
       });
     }
@@ -1320,13 +1362,12 @@ private:
             if (timer_id != trantor::TimerId{}) {
               loop->invalidateTimer(timer_id);
             }
-            (*cb)(resp);
+            if (*cb) {
+              auto fn = std::move(*cb);
+              *cb = nullptr;
+              fn(resp);
+            }
           });
-        } else {
-          if (loop && timer_id != trantor::TimerId{}) {
-            loop->invalidateTimer(timer_id);
-          }
-          (*cb)(resp);
         }
       };
 

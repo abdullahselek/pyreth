@@ -543,53 +543,60 @@ struct WsFrame {
 };
 
 WsFrame readWsServerFrame(socket_t sock) {
-  uint8_t header[2];
-  if (!recvAll(sock, header, 2)) {
-    return {};
-  }
-
-  uint8_t opcode = header[0] & 0x0F;
-  bool masked = (header[1] & 0x80) != 0;
-  uint64_t payload_len = header[1] & 0x7F;
-
-  if (payload_len == 126) {
-    uint8_t ext[2] = {0, 0};
-    if (!recvAll(sock, ext, 2)) {
+  while (true) {
+    uint8_t header[2];
+    if (!recvAll(sock, header, 2)) {
       return {};
     }
-    payload_len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
-  } else if (payload_len == 127) {
-    uint8_t ext[8] = {0};
-    if (!recvAll(sock, ext, 8)) {
-      return {};
-    }
-    payload_len = 0;
-    for (int i = 0; i < 8; ++i) {
-      payload_len = (payload_len << 8) | ext[i];
-    }
-  }
 
-  uint8_t mask_key[4] = {0};
-  if (masked) {
-    if (!recvAll(sock, mask_key, 4)) {
-      return {};
-    }
-  }
+    uint8_t opcode = header[0] & 0x0F;
+    bool masked = (header[1] & 0x80) != 0;
+    uint64_t payload_len = header[1] & 0x7F;
 
-  std::vector<uint8_t> payload(payload_len);
-  if (payload_len > 0) {
-    if (!recvAll(sock, payload.data(), payload_len)) {
-      return {};
+    if (payload_len == 126) {
+      uint8_t ext[2] = {0, 0};
+      if (!recvAll(sock, ext, 2)) {
+        return {};
+      }
+      payload_len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
+    } else if (payload_len == 127) {
+      uint8_t ext[8] = {0};
+      if (!recvAll(sock, ext, 8)) {
+        return {};
+      }
+      payload_len = 0;
+      for (int i = 0; i < 8; ++i) {
+        payload_len = (payload_len << 8) | ext[i];
+      }
     }
-  }
 
-  if (masked) {
-    for (size_t i = 0; i < payload_len; ++i) {
-      payload[i] ^= mask_key[i % 4];
+    uint8_t mask_key[4] = {0};
+    if (masked) {
+      if (!recvAll(sock, mask_key, 4)) {
+        return {};
+      }
     }
-  }
 
-  return WsFrame{opcode, std::move(payload)};
+    std::vector<uint8_t> payload(payload_len);
+    if (payload_len > 0) {
+      if (!recvAll(sock, payload.data(), payload_len)) {
+        return {};
+      }
+    }
+
+    if (masked) {
+      for (size_t i = 0; i < payload_len; ++i) {
+        payload[i] ^= mask_key[i % 4];
+      }
+    }
+
+    // Ignore WebSocket ping/pong control frames if any arrive
+    if (opcode == 0x09 || opcode == 0x0A) {
+      continue;
+    }
+
+    return WsFrame{opcode, std::move(payload)};
+  }
 }
 
 }  // namespace
@@ -881,6 +888,7 @@ TEST(ServerWebSocketTest, ConcurrentWebSocketSessions) {
 
   constexpr int kNumSessions = 5;
   std::latch start_latch(kNumSessions);
+  std::latch done_latch(kNumSessions);
   std::vector<std::thread> threads;
   std::atomic<int> success_count{0};
 
@@ -889,7 +897,7 @@ TEST(ServerWebSocketTest, ConcurrentWebSocketSessions) {
     if (i > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    threads.emplace_back([&server, &start_latch, &success_count, i]() {
+    threads.emplace_back([&server, &start_latch, &done_latch, &success_count, i]() {
       socket_t sock = kInvalidSocket;
       bool handshook = false;
       for (int attempt = 0; attempt < 10 && !handshook; ++attempt) {
@@ -913,30 +921,33 @@ TEST(ServerWebSocketTest, ConcurrentWebSocketSessions) {
       start_latch.count_down();
       start_latch.wait();
 
-      if (!handshook || !isValidSocket(sock)) {
-        return;
-      }
+      if (handshook && isValidSocket(sock)) {
+        std::string req_json =
+            "{\"inputs\":[{\"name\":\"input\",\"shape\":[1,4],\"datatype\":\"FP32\",\"data\":[" +
+            std::to_string(i) + ".0,0.0,0.0,0.0]}]}";
+        auto frame = makeWsClientFrame(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(req_json.data()),
+                                     req_json.size()),
+            0x01);
 
-      std::string req_json =
-          "{\"inputs\":[{\"name\":\"input\",\"shape\":[1,4],\"datatype\":\"FP32\",\"data\":[" +
-          std::to_string(i) + ".0,0.0,0.0,0.0]}]}";
-      auto frame =
-          makeWsClientFrame(std::span<const uint8_t>(
-                                reinterpret_cast<const uint8_t*>(req_json.data()), req_json.size()),
-                            0x01);
-
-      if (sendAll(sock, frame.data(), frame.size())) {
-        auto resp_frame = readWsServerFrame(sock);
-        if (resp_frame.opcode == 0x01) {
-          std::string resp_str(reinterpret_cast<const char*>(resp_frame.payload.data()),
-                               resp_frame.payload.size());
-          if (resp_str.find(std::to_string(i) + ".0") != std::string::npos) {
-            success_count.fetch_add(1, std::memory_order_relaxed);
+        if (sendAll(sock, frame.data(), frame.size())) {
+          auto resp_frame = readWsServerFrame(sock);
+          if (resp_frame.opcode == 0x01) {
+            std::string resp_str(reinterpret_cast<const char*>(resp_frame.payload.data()),
+                                 resp_frame.payload.size());
+            if (resp_str.find(std::to_string(i) + ".0") != std::string::npos) {
+              success_count.fetch_add(1, std::memory_order_relaxed);
+            }
           }
         }
       }
 
-      closeSocket(sock);
+      done_latch.count_down();
+      done_latch.wait();
+
+      if (isValidSocket(sock)) {
+        closeSocket(sock);
+      }
     });
   }
 
@@ -944,6 +955,8 @@ TEST(ServerWebSocketTest, ConcurrentWebSocketSessions) {
     if (t.joinable())
       t.join();
   }
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
   EXPECT_EQ(success_count.load(), kNumSessions);
   server.stop();
