@@ -18,6 +18,9 @@
 #include <pyreth/model_info.hpp>
 #include <pyreth/result.hpp>
 #include <pyreth/runtime.hpp>
+#include <pyreth/server/http_server.hpp>
+#include <pyreth/server/model_registry.hpp>
+#include <pyreth/server/server_config.hpp>
 #include <pyreth/tensor.hpp>
 #include <pyreth/thread_pool.hpp>
 #include <span>
@@ -1708,6 +1711,219 @@ NB_MODULE(_core, m) {
           [](pyreth::DynamicBatcher& self, nb::handle, nb::handle, nb::handle) {
             nb::gil_scoped_release release;
             self.shutdown();
+          },
+          nb::arg("exc_type") = nb::none(), nb::arg("exc_val") = nb::none(),
+          nb::arg("exc_tb") = nb::none());
+
+  // -------------------------------------------------------------------------
+  // pyreth.server submodule (Drogon HTTP / SSE / WebSocket serving)
+  // -------------------------------------------------------------------------
+  auto make_python_shared_session = [](nb::object session_obj) {
+    auto* ptr = nb::cast<pyreth::InferenceSession*>(session_obj);
+    PyObject* raw = session_obj.inc_ref().ptr();
+    return std::shared_ptr<pyreth::InferenceSession>(ptr, [raw](pyreth::InferenceSession*) {
+      if (Py_IsInitialized()) {
+        nb::gil_scoped_acquire gil;
+        Py_DECREF(raw);
+      }
+    });
+  };
+
+  auto make_python_shared_batcher = [](nb::object batcher_obj) {
+    auto* ptr = nb::cast<pyreth::DynamicBatcher*>(batcher_obj);
+    PyObject* raw = batcher_obj.inc_ref().ptr();
+    return std::shared_ptr<pyreth::DynamicBatcher>(ptr, [raw](pyreth::DynamicBatcher*) {
+      if (Py_IsInitialized()) {
+        nb::gil_scoped_acquire gil;
+        Py_DECREF(raw);
+      }
+    });
+  };
+
+  nb::module_ server_mod =
+      m.def_submodule("server", "Pyreth HTTP, SSE, and WebSocket inference server.");
+
+  nb::class_<pyreth::server::ServerConfig>(server_mod, "ServerConfig")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](pyreth::server::ServerConfig* self, std::string host, uint32_t port,
+             std::optional<size_t> io_threads, int64_t request_timeout_ms, size_t max_payload_size,
+             bool enable_cors) {
+            new (self) pyreth::server::ServerConfig{};
+            self->host = std::move(host);
+            self->port = port;
+            if (io_threads.has_value()) {
+              self->io_threads = *io_threads;
+            }
+            self->request_timeout_ms = request_timeout_ms;
+            self->max_payload_size = max_payload_size;
+            self->enable_cors = enable_cors;
+          },
+          nb::arg("host") = "0.0.0.0", nb::arg("port") = 8080, nb::arg("io_threads") = nb::none(),
+          nb::arg("request_timeout_ms") = 30000,
+          nb::arg("max_payload_size") = static_cast<size_t>(64) * 1024 * 1024,
+          nb::arg("enable_cors") = false,
+          "Configure Pyreth HTTP server host, port, threads, timeouts, and CORS.")
+      .def_rw("host", &pyreth::server::ServerConfig::host)
+      .def_rw("port", &pyreth::server::ServerConfig::port)
+      .def_rw("io_threads", &pyreth::server::ServerConfig::io_threads)
+      .def_rw("request_timeout_ms", &pyreth::server::ServerConfig::request_timeout_ms)
+      .def_rw("max_payload_size", &pyreth::server::ServerConfig::max_payload_size)
+      .def_rw("enable_cors", &pyreth::server::ServerConfig::enable_cors)
+      .def_prop_ro("is_valid", &pyreth::server::ServerConfig::isValid)
+      .def("validate", [](const pyreth::server::ServerConfig& self) {
+        auto res = self.validate();
+        if (!res.isOk()) {
+          throwForError(res.error());
+        }
+      });
+
+  nb::class_<pyreth::server::ModelEntry>(server_mod, "ModelEntry")
+      .def_ro("name", &pyreth::server::ModelEntry::name)
+      .def_ro("version", &pyreth::server::ModelEntry::version)
+      .def_ro("state", &pyreth::server::ModelEntry::state);
+
+  nb::class_<pyreth::server::ModelRegistry>(server_mod, "ModelRegistry")
+      .def(nb::init<>())
+      .def(
+          "register_model",
+          [make_python_shared_session](pyreth::server::ModelRegistry& self, std::string name,
+                                       nb::object session_obj, std::string version) {
+            auto sp = make_python_shared_session(std::move(session_obj));
+            auto res = self.registerModel(std::move(name), std::move(sp), std::move(version));
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"), nb::arg("session"), nb::arg("version") = "1")
+      .def(
+          "register_batcher",
+          [make_python_shared_batcher](pyreth::server::ModelRegistry& self, std::string name,
+                                       nb::object batcher_obj) {
+            auto sp = make_python_shared_batcher(std::move(batcher_obj));
+            auto res = self.registerBatcher(std::move(name), std::move(sp));
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"), nb::arg("batcher"))
+      .def(
+          "unregister_model",
+          [](pyreth::server::ModelRegistry& self, std::string_view name) {
+            auto res = self.unregisterModel(name);
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"))
+      .def(
+          "unregister_batcher",
+          [](pyreth::server::ModelRegistry& self, std::string_view name) {
+            auto res = self.unregisterBatcher(name);
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"))
+      .def("has_model", &pyreth::server::ModelRegistry::hasModel, nb::arg("name"))
+      .def("list_models", &pyreth::server::ModelRegistry::listModels)
+      .def("model_count", &pyreth::server::ModelRegistry::modelCount)
+      .def("clear", &pyreth::server::ModelRegistry::clear);
+
+  nb::class_<pyreth::server::HttpServer>(server_mod, "HttpServer")
+      .def(nb::init<const pyreth::server::ServerConfig&>(),
+           nb::arg("config") = pyreth::server::ServerConfig{},
+           "Construct an HttpServer with the given ServerConfig.")
+      .def(
+          "start_async",
+          [](pyreth::server::HttpServer& self) {
+            auto res = [&]() {
+              nb::gil_scoped_release release;
+              return self.startAsync();
+            }();
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          "Start the HTTP server asynchronously on background Drogon event loops (releases GIL).")
+      .def(
+          "start",
+          [](pyreth::server::HttpServer& self) {
+            auto res = [&]() {
+              nb::gil_scoped_release release;
+              return self.start();
+            }();
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          "Start the HTTP server and block until stop() is called (releases GIL).")
+      .def(
+          "stop",
+          [](pyreth::server::HttpServer& self) {
+            nb::gil_scoped_release release;
+            self.stop();
+          },
+          "Stop the HTTP server and join all I/O and worker threads (releases GIL).")
+      .def_prop_ro("is_running", &pyreth::server::HttpServer::isRunning)
+      .def_prop_ro("port", &pyreth::server::HttpServer::port)
+      .def_prop_ro("host", &pyreth::server::HttpServer::host)
+      .def_prop_ro("config", &pyreth::server::HttpServer::config)
+      .def(
+          "register_model",
+          [make_python_shared_session](pyreth::server::HttpServer& self, std::string name,
+                                       nb::object session_obj, std::string version) {
+            auto sp = make_python_shared_session(std::move(session_obj));
+            auto res = self.registerModel(std::move(name), std::move(sp), std::move(version));
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"), nb::arg("session"), nb::arg("version") = "1",
+          "Register an InferenceSession under the given model name.")
+      .def(
+          "register_batcher",
+          [make_python_shared_batcher](pyreth::server::HttpServer& self, std::string name,
+                                       nb::object batcher_obj) {
+            auto sp = make_python_shared_batcher(std::move(batcher_obj));
+            auto res = self.registerBatcher(std::move(name), std::move(sp));
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"), nb::arg("batcher"),
+          "Register a DynamicBatcher under the given model name.")
+      .def(
+          "unregister_model",
+          [](pyreth::server::HttpServer& self, std::string_view name) {
+            auto res = self.unregisterModel(name);
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"))
+      .def(
+          "unregister_batcher",
+          [](pyreth::server::HttpServer& self, std::string_view name) {
+            auto res = self.unregisterBatcher(name);
+            if (!res.isOk()) {
+              throwForError(res.error());
+            }
+          },
+          nb::arg("name"))
+      .def("has_model", &pyreth::server::HttpServer::hasModel, nb::arg("name"))
+      .def_prop_ro(
+          "model_registry",
+          static_cast<pyreth::server::ModelRegistry& (pyreth::server::HttpServer::*)() noexcept>(
+              &pyreth::server::HttpServer::modelRegistry),
+          nb::rv_policy::reference_internal)
+      .def("__enter__", [](nb::object self) { return self; })
+      .def(
+          "__exit__",
+          [](pyreth::server::HttpServer& self, nb::handle, nb::handle, nb::handle) {
+            nb::gil_scoped_release release;
+            self.stop();
           },
           nb::arg("exc_type") = nb::none(), nb::arg("exc_val") = nb::none(),
           nb::arg("exc_tb") = nb::none());
