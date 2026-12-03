@@ -187,3 +187,40 @@ def test_regression_onnx_benchmark_smoke():
     assert len(report["async_thread_pool"]) == 2
     assert len(report["dynamic_batcher"]) == 2
     assert len(report["regression_checks"]) == 3
+
+
+def test_http_server_benchmark_harness(tmp_path):
+    import json
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[2]
+    bench_script = repo_root / "benchmarks" / "benchmark_http_server.py"
+    out_json = tmp_path / "http_bench_report.json"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(bench_script),
+            "--requests",
+            "12",
+            "--concurrency",
+            "1,4",
+            "--output-json",
+            str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+    assert out_json.exists()
+
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["concurrency_levels"] == [1, 4]
+    assert len(report["results"]) == 6
+    for entry in report["results"]:
+        assert entry["p50_ms"] > 0
+        assert entry["p90_ms"] >= entry["p50_ms"]
+        assert entry["p99_ms"] >= entry["p90_ms"]
+        assert entry["requests_per_sec"] > 0
