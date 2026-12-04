@@ -4,6 +4,7 @@ High-throughput, low-latency parallel processing AI model inference engine
 built with C++20, ONNX Runtime, and nanobind.
 """
 
+from . import server
 from ._core import (
     ArenaAllocator,
     Backend,
@@ -201,5 +202,6 @@ __all__ = [
     "load_onnx_session_from_torch",
     "make_dynamic_axes",
     "resolve_cache_path",
+    "server",
     "validate_onnx_export",
 ]

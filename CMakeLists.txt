@@ -58,6 +58,8 @@ include(FetchContent)
 set(JSONCPP_WITH_TESTS OFF CACHE BOOL "" FORCE)
 set(JSONCPP_WITH_POST_BUILD_UNITTEST OFF CACHE BOOL "" FORCE)
 set(JSONCPP_WITH_PKGCONFIG_SUPPORT OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libs" FORCE)
+set(BUILD_STATIC_LIBS ON CACHE BOOL "Build static libs" FORCE)
 
 FetchContent_Declare(
   jsoncpp
@@ -86,6 +88,8 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libs" FORCE)
 set(BUILD_ORM OFF CACHE BOOL "Build drogon ORM" FORCE)
 set(BUILD_YAML_CONFIG OFF CACHE BOOL "Build yaml config" FORCE)
 set(BUILD_BROTLI OFF CACHE BOOL "Build brotli" FORCE)
+# Avoid linking external OpenSSL/Botan DLLs (which Python on Windows won't load from PATH)
+set(TRANTOR_USE_TLS "none" CACHE STRING "TLS provider for trantor" FORCE)
 
 # On Linux, Drogon requires UUID (provided by libuuid / uuid-dev).
 # If not present on the host system, fetch a self-contained libuuid via FetchContent.
@@ -110,8 +114,11 @@ if(NOT WIN32 AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME MATCHES "FreeBSD|OpenBSD")
   endif()
 endif()
 
-# On Windows and other systems without system ZLIB, fetch ZLIB via FetchContent.
-find_package(ZLIB QUIET)
+# On Windows, always build static ZLIB via FetchContent to avoid external zlib DLL dependencies
+# in the Python extension module; on other systems, use system ZLIB if available.
+if(NOT WIN32)
+  find_package(ZLIB QUIET)
+endif()
 if(NOT ZLIB_FOUND)
   set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
@@ -180,8 +187,10 @@ foreach(_tgt IN ITEMS drogon trantor zlib zlibstatic)
   endif()
 endforeach()
 
-# Re-enable BUILD_TESTING for Pyreth unit tests
-set(BUILD_TESTING ON CACHE BOOL "Build Pyreth unit tests" FORCE)
+# Re-enable BUILD_TESTING for Pyreth unit tests (unless invoked via scikit-build-core)
+if(NOT SKBUILD)
+  set(BUILD_TESTING ON CACHE BOOL "Build Pyreth unit tests" FORCE)
+endif()
 
 # Engine Core Target (Static Library)
 # This library contains the core inference logic, thread pool
@@ -245,6 +254,7 @@ add_library(PyrethServer STATIC
     src/server/binary_protocol.cpp
     src/server/streaming.cpp
     src/server/endpoint.cpp
+    src/server/cli.cpp
 )
 
 set_target_properties(PyrethServer PROPERTIES
@@ -265,7 +275,7 @@ target_link_libraries(PyrethServer
     PUBLIC
         EngineCore
         drogon
-        jsoncpp_lib
+        $<IF:$<TARGET_EXISTS:jsoncpp_static>,jsoncpp_static,jsoncpp_lib>
 )
 
 if(WIN32)
@@ -393,6 +403,40 @@ target_link_libraries(Sandbox
 # On Windows, copy ONNX Runtime DLLs to the executable directory
 pyreth_copy_ort_dlls(Sandbox)
 
+# Standalone Model Server CLI Executable
+if(NOT SKBUILD)
+  add_executable(pyreth-server
+      src/server/main.cpp
+  )
+
+  target_link_libraries(pyreth-server
+      PRIVATE
+          PyrethServer
+          EngineCore
+  )
+
+  if(MSVC)
+    target_compile_options(pyreth-server PRIVATE
+          /W4
+          /permissive-
+    )
+  else()
+    target_compile_options(pyreth-server PRIVATE
+          -Wall
+          -Wextra
+          -Wpedantic
+          -Wshadow
+          -Wconversion
+    )
+  endif()
+
+  pyreth_copy_ort_dlls(pyreth-server)
+
+  install(TARGETS pyreth-server
+      RUNTIME DESTINATION bin
+  )
+endif()
+
 # Apple Silicon specific frameworks linkage
 if(APPLE)
   target_link_libraries(EngineCore
@@ -420,6 +464,7 @@ if(SKBUILD OR BUILD_PYTHON_BINDINGS)
   target_link_libraries(_core
     PRIVATE
         EngineCore
+        PyrethServer
   )
 
   # Set RPATH so _core resolves bundled ONNX Runtime libraries
