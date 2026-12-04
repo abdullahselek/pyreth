@@ -88,6 +88,8 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libs" FORCE)
 set(BUILD_ORM OFF CACHE BOOL "Build drogon ORM" FORCE)
 set(BUILD_YAML_CONFIG OFF CACHE BOOL "Build yaml config" FORCE)
 set(BUILD_BROTLI OFF CACHE BOOL "Build brotli" FORCE)
+# Avoid linking external OpenSSL/Botan DLLs (which Python on Windows won't load from PATH)
+set(TRANTOR_USE_TLS "none" CACHE STRING "TLS provider for trantor" FORCE)
 
 # On Linux, Drogon requires UUID (provided by libuuid / uuid-dev).
 # If not present on the host system, fetch a self-contained libuuid via FetchContent.
@@ -112,8 +114,11 @@ if(NOT WIN32 AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME MATCHES "FreeBSD|OpenBSD")
   endif()
 endif()
 
-# On Windows and other systems without system ZLIB, fetch ZLIB via FetchContent.
-find_package(ZLIB QUIET)
+# On Windows, always build static ZLIB via FetchContent to avoid external zlib DLL dependencies
+# in the Python extension module; on other systems, use system ZLIB if available.
+if(NOT WIN32)
+  find_package(ZLIB QUIET)
+endif()
 if(NOT ZLIB_FOUND)
   set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
