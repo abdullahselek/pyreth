@@ -1,7 +1,5 @@
 """High-level Python interface for Pyreth's Drogon-powered HTTP/SSE/WebSocket server."""
 
-from __future__ import annotations
-
 from typing import Self
 
 from ._core.server import (
