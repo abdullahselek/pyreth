@@ -7,8 +7,6 @@ Usage:
     uv run python benchmarks/benchmark_http_server.py
 """
 
-from __future__ import annotations
-
 import argparse
 import http.client
 import json

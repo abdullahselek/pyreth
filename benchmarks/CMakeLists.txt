@@ -2,11 +2,13 @@
 
 add_executable(pyreth_benchmarks
     microbenchmarks.cpp
+    server_benchmarks.cpp
 )
 
 target_link_libraries(pyreth_benchmarks
     PRIVATE
         EngineCore
+        PyrethServer
         benchmark::benchmark
         benchmark::benchmark_main
 )
