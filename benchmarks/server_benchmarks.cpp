@@ -122,9 +122,11 @@ std::vector<uint8_t> buildServerMlpModel(int64_t in_features = 16, int64_t out_f
   appendBytes(graph, 1, encodeNode("Relu", {"xwb"}, {"y"}, "relu_node"));
 
   appendBytes(graph, 11,
-              encodeValueInfo("x", 1, {encodeTensorShapeDim(-1, "batch"), encodeTensorShapeDim(in_features)}));
+              encodeValueInfo(
+                  "x", 1, {encodeTensorShapeDim(-1, "batch"), encodeTensorShapeDim(in_features)}));
   appendBytes(graph, 12,
-              encodeValueInfo("y", 1, {encodeTensorShapeDim(-1, "batch"), encodeTensorShapeDim(out_features)}));
+              encodeValueInfo(
+                  "y", 1, {encodeTensorShapeDim(-1, "batch"), encodeTensorShapeDim(out_features)}));
 
   std::vector<uint8_t> opset;
   appendString(opset, 1, "");
