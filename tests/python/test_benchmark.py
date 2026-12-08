@@ -224,3 +224,54 @@ def test_http_server_benchmark_harness(tmp_path):
         assert entry["p90_ms"] >= entry["p50_ms"]
         assert entry["p99_ms"] >= entry["p90_ms"]
         assert entry["requests_per_sec"] > 0
+
+
+def test_server_inference_benchmark_suite(tmp_path):
+    import json
+    import subprocess
+
+    bench_mod = _load_module(
+        "benchmark_server_inference", "benchmarks/benchmark_server_inference.py"
+    )
+    arr = np.arange(8, dtype=np.float32).reshape(2, 4)
+    encoded = bench_mod.encode_pyrt_tensor(arr)
+    decoded = bench_mod.decode_pyrt_tensor(encoded)
+    np.testing.assert_allclose(decoded, arr)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    bench_script = repo_root / "benchmarks" / "benchmark_server_inference.py"
+    out_json = tmp_path / "server_inference_report.json"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(bench_script),
+            "--model-type",
+            "mlp",
+            "--requests",
+            "16",
+            "--concurrency",
+            "1,4",
+            "--check-regressions",
+            "--output-json",
+            str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+    assert out_json.exists()
+
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["model_type"] == "mlp"
+    assert report["concurrency_levels"] == [1, 4]
+    # 2 concurrency levels * (3 http_json + 3 http_binary + 2 websocket) = 16 entries
+    assert len(report["results"]) == 16
+    assert len(report["regression_checks"]) == 2
+    for entry in report["results"]:
+        assert entry["p50_ms"] > 0
+        assert entry["p90_ms"] >= entry["p50_ms"]
+        assert entry["p99_ms"] >= entry["p90_ms"]
+        assert entry["requests_per_sec"] > 0
