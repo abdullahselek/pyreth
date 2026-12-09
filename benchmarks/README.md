@@ -374,7 +374,80 @@ Model: `prajjwal1/bert-tiny` configured for a continuous regression head (`input
 
 ---
 
-## 8. Automated Regression Checks & Reproduction
+## 8. Server + AI Inference Benchmarks
+
+### 8.1 C++ Server Protocol + Inference Pipeline (`Google Benchmark`)
+
+Executed via:
+
+```bash
+./build/bin/pyreth_benchmarks --benchmark_filter="BM_Server_.*" --benchmark_min_time=0.05s
+```
+
+Model: Dynamic-batch MLP (`MatMul([B, 16] x [16, 8]) + Add([8]) -> ReLU([B, 8])`, Float32).
+
+| Benchmark | Batch / Threads | Time (ns) | CPU (ns) | Throughput (Items/sec) |
+| :--- | ---: | ---: | ---: | ---: |
+| `BM_Server_KServeJson_Heap_Inference/1` | Batch 1 | 8,129 ns | 8,124 ns | 123.09k/s |
+| `BM_Server_KServeJson_Heap_Inference/8` | Batch 8 | 33,287 ns | 33,270 ns | 240.46k/s |
+| `BM_Server_KServeJson_Heap_Inference/32` | Batch 32 | 126,150 ns | 126,071 ns | 253.83k/s |
+| `BM_Server_KServeJson_Heap_Inference/64` | Batch 64 | 253,467 ns | 253,270 ns | 252.70k/s |
+| `BM_Server_KServeJson_Arena_Inference/1` | Batch 1 | 8,077 ns | 8,070 ns | 123.91k/s |
+| `BM_Server_KServeJson_Arena_Inference/8` | Batch 8 | 33,214 ns | 33,183 ns | 241.09k/s |
+| `BM_Server_KServeJson_Arena_Inference/32` | Batch 32 | 125,701 ns | 125,625 ns | 254.73k/s |
+| `BM_Server_KServeJson_Arena_Inference/64` | Batch 64 | 255,325 ns | 255,156 ns | 250.83k/s |
+| `BM_Server_BinaryPYRT_ZeroCopy_Inference/1` | Batch 1 | **699 ns** | **699 ns** | **1.43M/s** |
+| `BM_Server_BinaryPYRT_ZeroCopy_Inference/8` | Batch 8 | **736 ns** | **736 ns** | **10.87M/s** |
+| `BM_Server_BinaryPYRT_ZeroCopy_Inference/32` | Batch 32 | **883 ns** | **882 ns** | **36.28M/s** |
+| `BM_Server_BinaryPYRT_ZeroCopy_Inference/64` | Batch 64 | **1,074 ns** | **1,074 ns** | **59.61M/s** |
+| `BM_Server_DynamicBatcher_BinaryPYRT_Pipeline/threads:1` | 1 thread | 590,460 ns | 5,426 ns | 184.30k/s |
+| `BM_Server_DynamicBatcher_BinaryPYRT_Pipeline/threads:4` | 4 threads | 574,069 ns | 7,607 ns | 131.45k/s |
+| `BM_Server_DynamicBatcher_BinaryPYRT_Pipeline/threads:8` | 8 threads | 571,111 ns | 9,544 ns | 104.78k/s |
+
+### 8.2 End-to-End Python `HttpServer` + AI Inference (`mlp`)
+
+Executed via:
+
+```bash
+uv run --offline --no-sync python benchmarks/benchmark_server_inference.py --model-type mlp --concurrency 1,4,8 --requests 120 --check-regressions
+```
+
+Model: 2-Layer MLP (`bench_mlp`, `120` requests per run, `max_batch_size=16`, `max_batch_delay_ms=2`).
+
+| Protocol | Mode | Concurrency | P50 (ms) | P90 (ms) | P99 (ms) | Req/sec | Avg Batch |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `http_json` | `sync` | 1 | 0.1233 | 0.1394 | 0.1924 | 7,815.4 | 1.00 |
+| `http_json` | `async` | 1 | 0.3721 | 0.7620 | 1.1091 | 2,347.1 | 1.00 |
+| `http_json` | `batch` | 1 | 2.6627 | 3.0126 | 3.2277 | 374.9 | 1.00 |
+| `http_binary` | `sync` | 1 | **0.0818** | **0.0958** | **0.1179** | **11,645.4** | 1.00 |
+| `http_binary` | `async` | 1 | 0.2108 | 0.4854 | 0.7694 | 3,812.8 | 1.00 |
+| `http_binary` | `batch` | 1 | 2.6136 | 2.9019 | 3.2603 | 383.9 | 1.00 |
+| `ws_json` | `duplex` | 1 | 0.3862 | 0.7591 | 0.8503 | 2,368.8 | 1.00 |
+| `ws_binary` | `duplex` | 1 | 0.2241 | 0.5149 | 0.9127 | 3,434.3 | 1.00 |
+| `http_json` | `sync` | 4 | 0.2049 | 0.2734 | 0.4080 | 17,495.6 | 1.00 |
+| `http_json` | `async` | 4 | 0.2071 | 0.3028 | 0.4839 | 17,032.5 | 1.00 |
+| `http_json` | `batch` | 4 | 2.6577 | 3.1765 | 3.6168 | 1,458.2 | 4.00 |
+| `http_binary` | `sync` | 4 | 0.1828 | 0.2742 | 0.4500 | 18,856.8 | 1.00 |
+| `http_binary` | `async` | 4 | 0.2176 | 0.3024 | 0.3652 | 17,236.1 | 1.00 |
+| `http_binary` | `batch` | 4 | 2.6773 | 3.0496 | 3.5767 | 1,478.7 | 4.00 |
+| `ws_json` | `duplex` | 4 | 0.1115 | 0.1573 | 0.2434 | 27,931.6 | 1.00 |
+| `ws_binary` | `duplex` | 4 | **0.1060** | **0.1611** | **0.2033** | **28,858.9** | 1.00 |
+| `http_json` | `sync` | 8 | 0.4041 | 0.6954 | 1.0598 | 16,437.0 | 1.00 |
+| `http_json` | `async` | 8 | 0.4310 | 0.6520 | 0.8663 | 15,797.6 | 1.00 |
+| `http_json` | `batch` | 8 | 2.6765 | 2.9714 | 3.1484 | 2,921.9 | **8.00** |
+| `http_binary` | `sync` | 8 | 0.3807 | 0.6643 | 0.8885 | 16,894.9 | 1.00 |
+| `http_binary` | `async` | 8 | 0.3860 | 0.6696 | 0.8687 | 16,841.9 | 1.00 |
+| `http_binary` | `batch` | 8 | 2.7406 | 3.2869 | 3.8476 | 2,823.0 | **8.00** |
+| `ws_json` | `duplex` | 8 | **0.3055** | 0.5205 | 0.7581 | **19,697.3** | 1.00 |
+| `ws_binary` | `duplex` | 8 | 0.3680 | **0.5115** | **0.6953** | 18,065.7 | 1.00 |
+
+Regression checks:
+- `PASS: Monotonic percentiles (0 < P50 <= P90 <= P99) across all modes`
+- `PASS: Server DynamicBatcher coalescing active (max avg_batch_size=8.00)`
+
+---
+
+## 9. Automated Regression Checks & Reproduction
 
 Both benchmark suites are wired into automated testing to prevent performance or correctness regressions:
 
@@ -392,3 +465,12 @@ Both benchmark suites are wired into automated testing to prevent performance or
    - Monotonic percentile ordering (`0 < P50 <= P90 <= P99`) and P99 latency ceiling (`< 100 ms`).
    - Sample throughput scaling (`Batch=64` achieves `>= 5.0x` higher `samples/sec` than `Batch=1`).
    - Multi-threaded GIL release and dynamic batch coalescing (`avg_coalesced_batch > 1.0` under concurrent load).
+3. **End-to-End Server + AI Inference Benchmark Suite**:
+   ```bash
+   uv run python benchmarks/benchmark_server_inference.py --model-type mlp --concurrency 1,4,8 --requests 120 --check-regressions
+   ```
+   Combines `pyreth.server.HttpServer` with `InferenceSession` and `DynamicBatcher` across HTTP KServe v2 JSON (`application/json`), HTTP Binary `PYRT` Zero-Copy (`application/octet-stream`), and Full-Duplex WebSocket (`ws://.../ws`) frames. Also supports `--model-type image_classification`, `regression`, and `small_llm`.
+4. **C++ Server Protocol + Inference Pipeline Benchmarks** (`benchmarks/server_benchmarks.cpp`, included in `pyreth_benchmarks`):
+   - `BM_Server_KServeJson_Heap_Inference` vs `BM_Server_KServeJson_Arena_Inference` (`MemoryPool` + `ArenaAllocator`)
+   - `BM_Server_BinaryPYRT_ZeroCopy_Inference` (`PYRT` 64-byte zero-copy deserialization + `InferenceSession::run`)
+   - `BM_Server_DynamicBatcher_BinaryPYRT_Pipeline` (multi-threaded `DynamicBatcher` + `PYRT` round-trip)
