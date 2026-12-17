@@ -247,7 +247,9 @@ def run_pyreth_http(
     def _send_one() -> float:
         t0 = time.perf_counter()
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-        conn.request("POST", f"/v1/models/{model_name}/infer", body=body, headers=headers)
+        conn.request(
+            "POST", f"/v1/models/{model_name}/infer", body=body, headers=headers
+        )
         resp = conn.getresponse()
         resp.read()
         conn.close()
