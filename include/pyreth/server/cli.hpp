@@ -23,6 +23,8 @@ struct PYRETH_API CliOptions {
   int64_t request_timeout_ms{30000};
   int64_t batch_size{1};
   int64_t batch_delay_ms{5};
+  size_t intra_op_threads{1};
+  size_t arena_block_size{0};  ///< 0 preserves DynamicBatcherConfig's default block size
   bool enable_cors{false};
   bool show_help{false};
   bool show_version{false};

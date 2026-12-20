@@ -42,6 +42,7 @@ from common import (
 )
 from pyreth import Tensor
 from vllm_comparison_common import (
+    DEFAULT_FIXTURE_DIR,
     ComparisonEntry,
     PyrethCppServerProcess,
     PyrethPythonServerProcess,
@@ -513,7 +514,9 @@ def run_llm_comparison(
 
     results_by_task: dict[str, list[ComparisonEntry]] = {m: [] for m in modes}
 
-    with tempfile.TemporaryDirectory(prefix="pyreth_vllm_llm_") as tmp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="pyreth_vllm_llm_", dir=DEFAULT_FIXTURE_DIR
+    ) as tmp_dir:
         tmp = Path(tmp_dir)
 
         # 1. Offline Prefill

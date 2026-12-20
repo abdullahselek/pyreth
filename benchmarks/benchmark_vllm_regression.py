@@ -40,6 +40,7 @@ from common import (
 )
 from pyreth import Tensor
 from vllm_comparison_common import (
+    DEFAULT_FIXTURE_DIR,
     DEFAULT_HF_CACHE_DIR,
     ComparisonEntry,
     PyrethCppServerProcess,
@@ -77,14 +78,20 @@ def prepare_local_bert_regression_hf_dir(
     if config_file.exists() and not force:
         return target_dir
 
-    from transformers import AutoTokenizer
+    from huggingface_hub import hf_hub_download
+    from transformers import BertTokenizer
 
     target_dir.mkdir(parents=True, exist_ok=True)
     model = _load_regression_model(model_id)
     model.eval()
     model.save_pretrained(target_dir)
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
-    tokenizer.save_pretrained(target_dir)
+    try:
+        tokenizer = BertTokenizer.from_pretrained(model_id)
+        tokenizer.save_pretrained(target_dir)
+    except Exception:  # noqa: BLE001
+        vocab_path = hf_hub_download(repo_id=model_id, filename="vocab.txt")
+        tokenizer = BertTokenizer(vocab_file=vocab_path)
+        tokenizer.save_pretrained(target_dir)
 
     cfg = json.loads(config_file.read_text(encoding="utf-8"))
     cfg["model_type"] = "bert"
@@ -286,7 +293,9 @@ def run_regression_comparison(
 
     results_by_task: dict[str, list[ComparisonEntry]] = {m: [] for m in modes}
 
-    with tempfile.TemporaryDirectory(prefix="pyreth_vllm_bert_") as tmp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="pyreth_vllm_bert_", dir=DEFAULT_FIXTURE_DIR
+    ) as tmp_dir:
         tmp = Path(tmp_dir)
 
         # 1. Offline Regression
