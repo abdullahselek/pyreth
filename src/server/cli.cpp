@@ -52,6 +52,8 @@ std::string formatCliUsage(std::string_view program_name) {
       << "  --request-timeout-ms <ms>  Request timeout in milliseconds (default: 30000)\n"
       << "  --batch-size <n>           Dynamic batch size (>1 enables DynamicBatcher, default: 1)\n"
       << "  --batch-delay-ms <ms>      Dynamic batcher max delay in ms (default: 5)\n"
+      << "  --intra-op-threads <n>     ONNX Runtime intra-op threads (default: 1)\n"
+      << "  --arena-block-size <bytes> DynamicBatcher arena block size in bytes (0 = default)\n"
       << "  --cors                     Enable permissive CORS headers\n"
       << "  -h, --help                 Show this help message and exit\n"
       << "  -v, --version              Show version information and exit\n";
@@ -177,6 +179,34 @@ Result<CliOptions> parseCliArgs(int argc, const char* const* argv, bool check_mo
                                            "Batch delay must be non-negative");
       }
       opts.batch_delay_ms = parsed.value();
+    } else if (arg == "--intra-op-threads") {
+      auto val = require_value(i, arg);
+      if (!val.isOk()) {
+        return Result<CliOptions>::failure(val.error());
+      }
+      auto parsed = parseSignedInt(val.value(), arg);
+      if (!parsed.isOk()) {
+        return Result<CliOptions>::failure(parsed.error());
+      }
+      if (parsed.value() <= 0) {
+        return Result<CliOptions>::failure(StatusCode::INVALID_ARGUMENT,
+                                           "Intra-op threads must be greater than zero");
+      }
+      opts.intra_op_threads = static_cast<size_t>(parsed.value());
+    } else if (arg == "--arena-block-size") {
+      auto val = require_value(i, arg);
+      if (!val.isOk()) {
+        return Result<CliOptions>::failure(val.error());
+      }
+      auto parsed = parseSignedInt(val.value(), arg);
+      if (!parsed.isOk()) {
+        return Result<CliOptions>::failure(parsed.error());
+      }
+      if (parsed.value() < 0) {
+        return Result<CliOptions>::failure(StatusCode::INVALID_ARGUMENT,
+                                           "Arena block size must be non-negative");
+      }
+      opts.arena_block_size = static_cast<size_t>(parsed.value());
     } else {
       return Result<CliOptions>::failure(StatusCode::INVALID_ARGUMENT,
                                          std::string("Unknown argument: ") + std::string(arg));

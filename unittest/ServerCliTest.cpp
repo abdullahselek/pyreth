@@ -75,6 +75,10 @@ TEST(ServerCliTest, ArgParsingOverrides) {
       "32",
       "--batch-delay-ms",
       "10",
+      "--intra-op-threads",
+      "2",
+      "--arena-block-size",
+      "8388608",
       "--cors",
   };
   int argc = static_cast<int>(sizeof(argv) / sizeof(argv[0]));
@@ -89,6 +93,8 @@ TEST(ServerCliTest, ArgParsingOverrides) {
   EXPECT_EQ(opts.io_threads, 4u);
   EXPECT_EQ(opts.batch_size, 32);
   EXPECT_EQ(opts.batch_delay_ms, 10);
+  EXPECT_EQ(opts.intra_op_threads, 2u);
+  EXPECT_EQ(opts.arena_block_size, 8388608u);
   EXPECT_TRUE(opts.enable_cors);
 
   ServerConfig cfg = opts.toServerConfig();

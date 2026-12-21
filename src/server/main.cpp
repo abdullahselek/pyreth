@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
   }
 
   pyreth::SessionConfig session_cfg;
-  session_cfg.intra_op_num_threads = 1;
+  session_cfg.intra_op_num_threads = static_cast<int>(opts.intra_op_threads);
   auto session_res = pyreth::InferenceSession::create(opts.model_path, session_cfg);
   if (!session_res.isOk()) {
     std::cerr << "Failed to load model '" << opts.model_path
@@ -54,6 +54,9 @@ int main(int argc, char** argv) {
     pyreth::DynamicBatcherConfig batch_cfg;
     batch_cfg.max_batch_size = static_cast<size_t>(opts.batch_size);
     batch_cfg.max_batch_delay_ms = static_cast<uint64_t>(opts.batch_delay_ms);
+    if (opts.arena_block_size > 0) {
+      batch_cfg.arena_block_size = opts.arena_block_size;
+    }
 
     auto batcher_res = pyreth::DynamicBatcher::create(*session, batch_cfg);
     if (!batcher_res.isOk()) {

@@ -447,7 +447,126 @@ Regression checks:
 
 ---
 
-## 9. Automated Regression Checks & Reproduction
+## 9. Pyreth (C++ & Python) vs. vLLM (Docker `linux/arm64` CPU) Comparison Benchmarks
+
+Compares three implementations on this same Apple Silicon (`arm64`) machine using identical models and deterministic inputs (`seed=42`, `seq_len=32`):
+
+| Property | Value |
+| :--- | :--- |
+| **Host Platform** | macOS 27.2.1 (`arm64`, 18 CPU cores) |
+| **Pyreth C++ & Python** | Native macOS `arm64`, ONNX Runtime `1.19.2` (`CPU` EP, `intra_op_threads=1`, `num_workers=4`), Python `3.14.8` |
+| **vLLM (Docker)** | `vllm/vllm-openai-cpu:latest-arm64` (vLLM `0.35.0`, `dtype=float32`, `OMP_NUM_THREADS=7`) |
+| **Colima VM** | `aarch64`, 8 vCPU, 15.6 GiB RAM (Docker `29.5.2`) |
+
+> **Scope note:** `google/mobilenet_v2_1.0_224` and the synthetic 2-layer MLP from earlier sections are not supported by vLLM, so the 3-way comparison covers `HuggingFaceTB/SmolLM2-135M` and `prajjwal1/bert-tiny`.
+
+### 9.1 `HuggingFaceTB/SmolLM2-135M` — Offline Prefill (`seq_len=32`, `max_tokens=1`)
+
+| Engine | Mode | Batch | P50 (ms) | P95 (ms) | P99 (ms) | Req/s | Samples/s | Tokens/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pyreth_cpp` | `sync_arena` | 1 | 73.73 | 74.08 | 74.12 | 13.55 | 13.55 | 433.6 |
+| `pyreth_cpp` | `sync_arena` | 4 | 290.01 | 290.86 | 290.93 | 3.45 | 13.79 | 441.4 |
+| `pyreth_cpp` | `sync_arena` | 16 | 1,148.72 | 1,148.75 | 1,148.75 | 0.87 | 13.93 | 445.8 |
+| `pyreth_cpp` | `async_thread_pool` | 1 | 75.22 | 75.22 | 75.22 | 39.88 | 39.88 | 1,276.1 |
+| `pyreth_cpp` | `async_thread_pool` | 4 | 293.83 | 293.83 | 293.83 | 10.21 | 40.84 | 1,306.9 |
+| `pyreth_cpp` | `async_thread_pool` | 16 | 1,185.98 | 1,186.71 | 1,186.78 | 2.53 | 40.44 | 1,294.2 |
+| `pyreth_cpp` | `dynamic_batcher` | 1 | 343.60 | 611.63 | 611.75 | 52.30 | 52.30 | 1,673.5 |
+| `pyreth_cpp` | `dynamic_batcher` | 4 | 448.95 | 600.80 | 600.80 | 53.25 | 53.25 | 1,704.1 |
+| `pyreth_cpp` | `dynamic_batcher` | 8 | 601.82 | 604.01 | 604.01 | 52.97 | 52.97 | 1,695.1 |
+| `pyreth_python` | `sync_arena` | 1 | 74.04 | 74.16 | 74.16 | 13.50 | 13.50 | 432.0 |
+| `pyreth_python` | `async_thread_pool` | 4 | 295.42 | 295.52 | 295.52 | 10.20 | 40.60 | 1,299.2 |
+| `pyreth_python` | `dynamic_batcher` | 4 | 455.94 | 610.40 | 610.40 | 52.40 | 52.40 | 1,676.8 |
+| `vllm_docker` | `vllm_offline_prefill` | 1 | **23.13** | **24.21** | **24.31** | **42.62** | 42.62 | 1,363.7 |
+| `vllm_docker` | `vllm_offline_prefill` | 2 | **38.75** | **42.51** | **42.84** | 25.19 | 50.38 | 1,612.1 |
+| `vllm_docker` | `vllm_offline_prefill` | 4 | **76.03** | **77.36** | **77.48** | 13.36 | 53.43 | 1,709.6 |
+| `vllm_docker` | `vllm_offline_prefill` | 8 | **117.34** | **118.62** | **118.74** | 8.53 | 68.25 | 2,183.8 |
+| `vllm_docker` | `vllm_offline_prefill` | 16 | **207.68** | **208.31** | **208.36** | 4.82 | **77.10** | **2,467.3** |
+
+### 9.2 `HuggingFaceTB/SmolLM2-135M` — Offline Autoregressive Decode (`max_new_tokens=32`, greedy)
+
+| Engine | Mode | Batch | P50 (ms) | P95 (ms) | P99 (ms) | Req/s | Samples/s | Gen Tokens/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pyreth_cpp` | `greedy_decode` (`use_cache=False`) | 1 | 3,625.57 | 3,626.74 | 3,626.84 | 0.28 | 0.28 | 8.8 |
+| `pyreth_cpp` | `greedy_decode` (`use_cache=False`) | 2 | 6,986.08 | 6,991.90 | 6,992.42 | 0.14 | 0.29 | 9.2 |
+| `pyreth_cpp` | `greedy_decode` (`use_cache=False`) | 4 | 13,779.47 | 13,787.10 | 13,787.78 | 0.07 | 0.29 | 9.3 |
+| `pyreth_python` | `greedy_decode` (`use_cache=False`) | 1 | 3,618.74 | 3,625.14 | 3,625.71 | 0.28 | 0.28 | 8.8 |
+| `pyreth_python` | `greedy_decode` (`use_cache=False`) | 2 | 6,973.78 | 6,977.57 | 6,977.91 | 0.14 | 0.29 | 9.2 |
+| `pyreth_python` | `greedy_decode` (`use_cache=False`) | 4 | 13,773.04 | 13,830.93 | 13,836.07 | 0.07 | 0.29 | 9.3 |
+| `vllm_docker` | `vllm_offline_decode` (KV-cache) | 1 | **336.97** | **337.80** | **337.87** | **2.98** | **2.98** | **95.5** |
+| `vllm_docker` | `vllm_offline_decode` (KV-cache) | 2 | **341.68** | **341.72** | **341.73** | **2.94** | **5.87** | **187.9** |
+| `vllm_docker` | `vllm_offline_decode` (KV-cache) | 4 | **394.03** | **398.16** | **398.53** | **2.53** | **10.13** | **324.1** |
+
+### 9.3 `HuggingFaceTB/SmolLM2-135M` — Online HTTP Server (`pyreth-server` vs `HttpServer` vs `vllm serve`)
+
+#### Prefill (`max_tokens=1`)
+| Engine | Mode | Concurrency | P50 (ms) | P95 (ms) | P99 (ms) | Req/s | Tokens/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pyreth_cpp` | `http_json_batch` | 1 | 736.86 | 772.02 | 779.50 | 1.34 | 43.0 |
+| `pyreth_cpp` | `http_json_batch` | 4 | 889.08 | 2,845.51 | 3,040.19 | 2.08 | 66.7 |
+| `pyreth_cpp` | `http_json_batch` | 8 | 3,595.03 | 5,686.24 | 5,871.62 | 1.35 | 43.2 |
+| `pyreth_python` | `http_json_batch` | 1 | 782.89 | 799.66 | 803.74 | 1.28 | 40.8 |
+| `pyreth_python` | `http_json_batch` | 4 | 930.25 | 2,979.33 | 3,196.67 | 1.96 | 62.8 |
+| `pyreth_python` | `http_json_batch` | 8 | 3,789.45 | 6,014.97 | 6,214.27 | 1.28 | 40.9 |
+| `vllm_docker` | `vllm_http_prefill` | 1 | **24.44** | **25.33** | **25.42** | **40.82** | **1,306.3** |
+| `vllm_docker` | `vllm_http_prefill` | 4 | **77.89** | **80.75** | **80.80** | **50.27** | **1,608.5** |
+| `vllm_docker` | `vllm_http_prefill` | 8 | **126.21** | **126.59** | **126.68** | **62.87** | **2,011.9** |
+
+#### Autoregressive Decode (`max_new_tokens=32`, greedy)
+| Engine | Mode | Concurrency | P50 (ms) | P95 (ms) | P99 (ms) | Req/s | Gen Tokens/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pyreth_cpp` | `http_json_decode` | 1 | 42,573.07 | 42,676.12 | 42,690.51 | 0.02 | 0.8 |
+| `pyreth_cpp` | `http_json_decode` | 4 | 48,106.94 | 48,684.54 | 48,736.87 | 0.08 | 2.6 |
+| `pyreth_cpp` | `http_json_decode` | 8 | 49,755.51 | 50,402.59 | 50,446.88 | 0.08 | 2.5 |
+| `pyreth_python` | `http_json_decode` | 1 | 42,869.28 | 43,038.17 | 43,055.17 | 0.02 | 0.8 |
+| `pyreth_python` | `http_json_decode` | 4 | 47,847.99 | 48,472.84 | 48,516.63 | 0.08 | 2.6 |
+| `pyreth_python` | `http_json_decode` | 8 | 49,095.99 | 49,615.64 | 49,659.72 | 0.08 | 2.6 |
+| `vllm_docker` | `vllm_http_decode` | 1 | **329.94** | **334.38** | **334.71** | **3.03** | **96.8** |
+| `vllm_docker` | `vllm_http_decode` | 4 | **391.85** | **397.16** | **397.17** | **10.06** | **321.9** |
+| `vllm_docker` | `vllm_http_decode` | 8 | **392.89** | **398.63** | **398.67** | **10.03** | **320.9** |
+
+### 9.4 `prajjwal1/bert-tiny` — Offline Regression (`seq_len=32`)
+
+| Engine | Mode | Batch | P50 (ms) | P95 (ms) | P99 (ms) | Req/s | Samples/s | Tokens/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pyreth_cpp` | `sync_arena` | 1 | **0.32** | **0.32** | **0.32** | 3,147.54 | 3,147.54 | 100,721.3 |
+| `pyreth_cpp` | `sync_arena` | 16 | 4.70 | 4.74 | 4.75 | 212.87 | 3,405.88 | 108,988.2 |
+| `pyreth_cpp` | `sync_arena` | 64 | 18.66 | 18.71 | 18.72 | 53.62 | 3,431.90 | 109,820.7 |
+| `pyreth_cpp` | `async_thread_pool` | 1 | 0.76 | 1.11 | 1.13 | 8,797.33 | 8,797.33 | 281,514.4 |
+| `pyreth_cpp` | `async_thread_pool` | 16 | 9.65 | 14.42 | 14.43 | 692.44 | 11,079.02 | 354,528.7 |
+| `pyreth_cpp` | `async_thread_pool` | 64 | 38.04 | 56.90 | 56.92 | 175.65 | 11,241.79 | 359,737.4 |
+| `pyreth_cpp` | `dynamic_batcher` | 8 | 3.86 | 5.26 | 5.26 | **12,009.85** | **12,009.85** | **384,315.3** |
+| `pyreth_cpp` | `dynamic_batcher` | 16 | 5.04 | 5.46 | 5.46 | 11,551.39 | 11,551.39 | 369,644.5 |
+| `pyreth_python` | `sync_arena` | 1 | **0.32** | **0.33** | **0.33** | 3,134.70 | 3,134.70 | 100,310.4 |
+| `pyreth_python` | `async_thread_pool` | 64 | 37.95 | 56.91 | 56.91 | 175.70 | 11,243.10 | 359,779.2 |
+| `pyreth_python` | `dynamic_batcher` | 16 | 4.98 | 5.16 | 5.16 | 11,351.80 | 11,351.80 | 363,257.6 |
+| `vllm_docker` | `vllm_offline_pooling` | 1 | 1.26 | 1.34 | 1.35 | 796.06 | 796.06 | 25,473.9 |
+| `vllm_docker` | `vllm_offline_pooling` | 8 | 3.12 | 3.90 | 3.94 | 306.64 | 2,453.12 | 78,499.7 |
+| `vllm_docker` | `vllm_offline_pooling` | 16 | 3.95 | 4.84 | 4.95 | 244.85 | 3,917.61 | 125,363.4 |
+| `vllm_docker` | `vllm_offline_pooling` | 64 | 9.60 | 10.59 | 10.79 | 103.15 | 6,601.38 | 211,244.1 |
+
+### 9.5 `prajjwal1/bert-tiny` — Online HTTP Server (`pyreth-server` vs `HttpServer` vs `vllm serve --runner pooling`)
+
+| Engine | Mode | Concurrency | P50 (ms) | P95 (ms) | P99 (ms) | Req/s | Tokens/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pyreth_cpp` | `http_json_batch` | 1 | 2.92 | 3.15 | 3.28 | 344.80 | 11,033.8 |
+| `pyreth_cpp` | `http_json_batch` | 4 | **3.86** | **4.22** | **4.25** | **1,022.62** | **32,724.0** |
+| `pyreth_cpp` | `http_json_batch` | 8 | 5.21 | **5.49** | **5.60** | **1,521.44** | **48,686.2** |
+| `pyreth_python` | `http_json_batch` | 1 | 3.03 | 3.56 | 3.76 | 329.78 | 10,552.8 |
+| `pyreth_python` | `http_json_batch` | 4 | 4.06 | 4.69 | 4.79 | 971.66 | 31,093.0 |
+| `pyreth_python` | `http_json_batch` | 8 | **5.15** | 5.58 | 5.64 | 1,519.41 | 48,621.1 |
+| `vllm_docker` | `vllm_http_classify` | 1 | **2.18** | **2.54** | **2.90** | **442.69** | **14,166.0** |
+| `vllm_docker` | `vllm_http_classify` | 4 | 4.61 | 6.92 | 7.62 | 790.48 | 25,295.5 |
+| `vllm_docker` | `vllm_http_classify` | 8 | 6.71 | 8.32 | 8.34 | 1,148.52 | 36,752.7 |
+
+### 9.6 Key Architectural Takeaways
+
+1. **Encoder / Regression Models (`prajjwal1/bert-tiny`)**: Pyreth excels on non-autoregressive inference—delivering **~4x lower offline B=1 latency** (`0.32 ms` vs. `1.26 ms`), **~1.8x higher peak offline throughput** (`12,010 samples/s` with `DynamicBatcher` vs. `6,601 samples/s` in vLLM), and **+32% higher HTTP throughput at concurrency 8** (`1,521 req/s` vs. `1,149 req/s`) with near-zero C++-to-Python binding overhead.
+2. **Causal LM Prefill (`HuggingFaceTB/SmolLM2-135M`)**: Offline, Pyreth's 4-worker `DynamicBatcher` (`53.25 samples/s` at B=4) matches vLLM (`53.43 samples/s` at B=4), while vLLM scales higher at B=16 (`77.10 samples/s`) due to 7-thread OpenMP intra-op parallelism vs. Pyreth's `intra_op_threads=1`.
+3. **Causal LM Autoregressive Decode & HTTP (`HuggingFaceTB/SmolLM2-135M`)**: vLLM's PagedAttention + KV-cache achieves **~10.7x lower offline decode latency** at B=1 (`337 ms` vs. `3,626 ms`) and **~35x higher decode throughput** at B=4 (`324.1 tok/s` vs. `9.3 tok/s`) compared to Pyreth's `use_cache=False` ONNX export. Over HTTP, Pyreth's KServe v2 JSON endpoint serializes the full `[1, seq_len, 49152]` logits tensor (~1.5M floats per step) whereas vLLM samples server-side and returns only generated token strings—quantifying the exact impact of KV-cache and server-side sampling for LLM workloads.
+
+---
+
+## 10. Automated Regression Checks & Reproduction
 
 Both benchmark suites are wired into automated testing to prevent performance or correctness regressions:
 
@@ -474,3 +593,11 @@ Both benchmark suites are wired into automated testing to prevent performance or
    - `BM_Server_KServeJson_Heap_Inference` vs `BM_Server_KServeJson_Arena_Inference` (`MemoryPool` + `ArenaAllocator`)
    - `BM_Server_BinaryPYRT_ZeroCopy_Inference` (`PYRT` 64-byte zero-copy deserialization + `InferenceSession::run`)
    - `BM_Server_DynamicBatcher_BinaryPYRT_Pipeline` (multi-threaded `DynamicBatcher` + `PYRT` round-trip)
+5. **Pyreth (C++ & Python) vs. vLLM (Docker `linux/arm64` CPU) Comparison Suite**:
+   ```bash
+   uv run python benchmarks/benchmark_vllm_all.py \
+     --vllm-image vllm/vllm-openai-cpu:latest-arm64 \
+     --json-out build/vllm_comparison_results.json \
+     --markdown-out benchmarks/VLLM_COMPARISON.md
+   ```
+   Compares native Pyreth C++ (`pyreth_vllm_comparison` & `pyreth-server`), Pyreth Python (`InferenceSession` / `HttpServer`), and Docker/Colima-based vLLM on `HuggingFaceTB/SmolLM2-135M` (prefill, greedy autoregressive decode, HTTP) and `prajjwal1/bert-tiny` (regression offline & HTTP). See [`server-benchmarks.md`](../server-benchmarks.md) for setup details.

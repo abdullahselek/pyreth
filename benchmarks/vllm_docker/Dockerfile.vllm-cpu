@@ -1,0 +1,39 @@
+# Fallback Linux arm64 CPU Dockerfile for vLLM on Apple Silicon (Colima / Docker Desktop).
+# Prefer pulling a prebuilt arm64 vLLM CPU image when available, e.g.:
+#   docker pull --platform linux/arm64 vllm/vllm-openai-cpu:latest
+# Or build locally:
+#   docker build --platform linux/arm64 -f benchmarks/vllm_docker/Dockerfile.vllm-cpu \
+#     -t pyreth-vllm-cpu:arm64 benchmarks/vllm_docker
+
+FROM --platform=linux/arm64 python:3.12-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    VLLM_TARGET_DEVICE=cpu \
+    VLLM_CPU_KVCACHE_SPACE=4 \
+    VLLM_LOGGING_LEVEL=WARNING
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    libnuma-dev \
+    ninja-build \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --upgrade pip setuptools wheel && \
+    pip install --index-url https://download.pytorch.org/whl/cpu torch && \
+    pip install numpy transformers huggingface-hub
+
+# Build vLLM CPU extension from source for linux/arm64
+RUN git clone --depth 1 https://github.com/vllm-project/vllm.git /opt/vllm && \
+    cd /opt/vllm && \
+    pip install -r requirements/cpu-build.txt && \
+    pip install -r requirements/cpu.txt && \
+    VLLM_TARGET_DEVICE=cpu pip install --no-build-isolation .
+
+COPY vllm_offline_worker.py /bench/vllm_offline_worker.py
+
+EXPOSE 8000
+ENTRYPOINT ["vllm", "serve"]

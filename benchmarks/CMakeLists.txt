@@ -35,6 +35,32 @@ endif()
 
 pyreth_copy_ort_dlls(pyreth_benchmarks)
 
+add_executable(pyreth_vllm_comparison
+    vllm_comparison_cpp.cpp
+)
+
+target_link_libraries(pyreth_vllm_comparison
+    PRIVATE
+        EngineCore
+)
+
+if(MSVC)
+  target_compile_options(pyreth_vllm_comparison PRIVATE
+        /W4
+        /permissive-
+  )
+else()
+  target_compile_options(pyreth_vllm_comparison
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wshadow
+  )
+endif()
+
+pyreth_copy_ort_dlls(pyreth_vllm_comparison)
+
 if(BUILD_TESTING)
   add_test(
     NAME PyrethMicrobenchmarksSmoke
