@@ -1,0 +1,27 @@
+[workspace]
+members = [
+  "src/core",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+expect-test = "1.5.1"
+pyreth-core = { path = "src/core" }
+tempfile = "3.23.0"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+
+[package]
+name = "pyreth"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+[lints]
+workspace = true
