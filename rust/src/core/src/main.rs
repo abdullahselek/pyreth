@@ -1,13 +1,13 @@
-use pyreth_core::backend;
+use pyreth_core::backend::Backend;
 
 fn main() {
-    backend::get_runtime_version();
+    Backend::get_runtime_version();
 
-    for provider in backend::get_available_providers() {
+    for provider in Backend::get_available_providers() {
         println!("Provider: {}", provider);
     }
 
-    for exec_provider in backend::get_available_execution_providers() {
+    for exec_provider in Backend::get_available_execution_providers() {
         println!("Excution provider: {}", exec_provider);
     }
 }

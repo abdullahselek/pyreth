@@ -1,8 +1,22 @@
 [package]
 name = "pyreth-core"
+description = "Rust implementation of pyreth - High throughput, low latency parallel processing AI model inference engine."
+repository = "https://github.com/abdullahselek/pyreth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[badges.maintenance]
+status = "actively-developed"
+
+[features]
+default = ["std"]
+std = []
+cuda = ["ort/cuda"]
+tensorrt = ["ort/tensorrt"]
+coreml = ["ort/coreml"]
+directml = ["ort/directml"]
+rocm = ["ort/rocm"]
 
 [dev-dependencies]
 expect-test.workspace = true
