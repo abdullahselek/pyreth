@@ -34,6 +34,15 @@ pub fn get_available_providers() -> Vec<String> {
     }
 }
 
+pub fn get_available_execution_providers() -> Vec<String> {
+    let providers: Vec<String> = get_available_providers();
+    let mut result: Vec<String> = Vec::with_capacity(providers.len());
+    for provider in providers {
+        result.push(provider);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,5 +55,10 @@ mod tests {
     #[test]
     fn test_get_available_providers() {
         assert!(get_available_providers().len().ge(&1));
+    }
+
+    #[test]
+    fn test_get_available_execution_providers() {
+        assert!(get_available_execution_providers().len().ge(&1));
     }
 }
