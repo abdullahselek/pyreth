@@ -43,13 +43,18 @@ pub fn get_available_execution_providers() -> Vec<String> {
     result
 }
 
+pub fn is_provider_available(provider_name: &str) -> bool {
+    let providers: Vec<String> = get_available_providers();
+    providers.iter().any(|p| p == provider_name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn test_get_runtime_version() {
-        assert_eq!(get_runtime_version(), "rel-1.31.0")
+        assert_eq!(get_runtime_version(), "rel-1.31.0");
     }
 
     #[test]
@@ -60,5 +65,11 @@ mod tests {
     #[test]
     fn test_get_available_execution_providers() {
         assert!(get_available_execution_providers().len().ge(&1));
+    }
+
+    #[test]
+    fn test_is_provider_available() {
+        assert!(is_provider_available("CPUExecutionProvider"));
+        assert!(!is_provider_available("CUDAExecutionProvider"))
     }
 }
