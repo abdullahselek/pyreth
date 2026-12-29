@@ -106,6 +106,11 @@ impl Backend {
 
         ExecutionProvider::CPU
     }
+
+    pub fn has_hardware_acceleration() -> bool {
+        let best_provider: ExecutionProvider = Self::get_best_available_provider();
+        best_provider != ExecutionProvider::CPU
+    }
 }
 
 #[cfg(test)]
@@ -134,7 +139,7 @@ mod tests {
         ));
         assert!(!Backend::is_provider_available(
             crate::backend::ExecutionProvider::CUDA
-        ))
+        ));
     }
 
     #[test]
@@ -142,6 +147,11 @@ mod tests {
         assert_eq!(
             Backend::get_best_available_provider(),
             crate::backend::ExecutionProvider::CPU
-        )
+        );
+    }
+
+    #[test]
+    fn test_has_hardware_acceleration() {
+        assert!(!crate::backend::Backend::has_hardware_acceleration());
     }
 }
