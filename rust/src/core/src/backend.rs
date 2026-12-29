@@ -1,3 +1,6 @@
+use std::ffi::CStr;
+use std::ptr;
+
 pub fn get_runtime_version() -> String {
     let info = ort::info();
     println!("ONNX Runtime info: {}", info);
@@ -9,6 +12,28 @@ pub fn get_runtime_version() -> String {
     release_version.to_owned()
 }
 
+pub fn get_available_providers() -> Vec<String> {
+    let api = ort::api();
+    let mut providers_ptr: *mut *mut std::os::raw::c_char = ptr::null_mut();
+    let mut num_providers: std::os::raw::c_int = 0;
+
+    unsafe {
+        let status = (api.GetAvailableProviders)(&mut providers_ptr, &mut num_providers);
+        if !status.0.is_null() {
+            return Vec::new();
+        }
+
+        let mut providers = Vec::with_capacity(num_providers as usize);
+        for i in 0..num_providers {
+            let c_str = CStr::from_ptr(*providers_ptr.offset(i as isize));
+            providers.push(c_str.to_string_lossy().into_owned());
+        }
+
+        let _ = (api.ReleaseAvailableProviders)(providers_ptr, num_providers);
+        providers
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -16,5 +41,10 @@ mod tests {
     #[test]
     fn test_get_runtime_version() {
         assert_eq!(get_runtime_version(), "rel-1.31.0")
+    }
+
+    #[test]
+    fn test_get_available_providers() {
+        assert!(get_available_providers().len().ge(&1));
     }
 }
