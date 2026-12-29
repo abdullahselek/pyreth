@@ -392,6 +392,7 @@ name = "pyreth-core"
 version = "0.1.0"
 dependencies = [
  "expect-test",
+ "log",
  "ort",
  "ort-sys",
  "tempfile",

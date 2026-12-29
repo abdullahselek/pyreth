@@ -26,5 +26,6 @@ tempfile.workspace = true
 workspace = true
 
 [dependencies]
+log = "0.4.35"
 ort = "=2.0.0-rc.15"
 ort-sys = "=2.0.0-rc.15"
