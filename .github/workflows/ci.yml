@@ -55,7 +55,7 @@ jobs:
       # Keep going if one OS fails, so we get signal from all three in one run.
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest, macos-26]
 
     steps:
       - name: Check out repository
@@ -143,11 +143,11 @@ jobs:
             name: TSan
             build_type: RelWithDebInfo
             cmake_flags: -DENABLE_TSAN=ON -DBUILD_BENCHMARKS=OFF
-          - os: macos-latest
+          - os: macos-26
             name: ASan + UBSan
             build_type: Debug
             cmake_flags: -DENABLE_ASAN=ON -DENABLE_UBSAN=ON -DBUILD_BENCHMARKS=OFF
-          - os: macos-latest
+          - os: macos-26
             name: TSan
             build_type: RelWithDebInfo
             cmake_flags: -DENABLE_TSAN=ON -DBUILD_BENCHMARKS=OFF
