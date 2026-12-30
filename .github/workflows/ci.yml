@@ -143,14 +143,6 @@ jobs:
             name: TSan
             build_type: RelWithDebInfo
             cmake_flags: -DENABLE_TSAN=ON -DBUILD_BENCHMARKS=OFF
-          - os: macos-26
-            name: ASan + UBSan
-            build_type: Debug
-            cmake_flags: -DENABLE_ASAN=ON -DENABLE_UBSAN=ON -DBUILD_BENCHMARKS=OFF
-          - os: macos-26
-            name: TSan
-            build_type: RelWithDebInfo
-            cmake_flags: -DENABLE_TSAN=ON -DBUILD_BENCHMARKS=OFF
 
     steps:
       - name: Check out repository
@@ -217,3 +209,80 @@ jobs:
         with:
           name: test-logs-${{ matrix.name }}-${{ matrix.os }}
           path: build-san/Testing/Temporary/
+
+  sanitizers-macos:
+    name: Sanitizers (ASan + UBSan & TSan on macos-26)
+    needs: [standards]
+    runs-on: macos-26
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure, Build & Test (ASan + UBSan, TSan)
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+          ASAN_OPTIONS: detect_leaks=0:detect_container_overflow=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          run_sanitizer() {
+            local SAN_NAME="$1"
+            local BUILD_DIR="$2"
+            local BUILD_TYPE="$3"
+            shift 3
+            echo "::group::$SAN_NAME"
+            if ! cmake -B "$BUILD_DIR" -S . -DCMAKE_BUILD_TYPE="$BUILD_TYPE" "$@"; then
+              echo "### CMake Configure Failure ($SAN_NAME on macos-26)" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              if [ -f "$BUILD_DIR/CMakeFiles/CMakeConfigureLog.yaml" ]; then
+                tail -n 120 "$BUILD_DIR/CMakeFiles/CMakeConfigureLog.yaml" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              echo "::endgroup::"
+              return 1
+            fi
+            if ! cmake --build "$BUILD_DIR" --parallel; then
+              echo "::endgroup::"
+              return 1
+            fi
+            if ! ctest --test-dir "$BUILD_DIR" --output-on-failure; then
+              echo "### CTest Failure ($SAN_NAME on macos-26)" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              if [ -f "$BUILD_DIR/Testing/Temporary/LastTestsFailed.log" ]; then
+                FAILED_LIST=$(cat "$BUILD_DIR/Testing/Temporary/LastTestsFailed.log" | tr '\r\n' ', ')
+                echo "::error title=Failed Tests ($SAN_NAME)::$FAILED_LIST"
+                while read -r line; do
+                  TEST_NAME=$(echo "$line" | cut -d: -f2)
+                  if [ -n "$TEST_NAME" ]; then
+                    echo "=== Output for failed test: $TEST_NAME ==="
+                    sed -n "/Start [0-9]*: $TEST_NAME/,/Test #[0-9]*: $TEST_NAME/p" "$BUILD_DIR/Testing/Temporary/LastTest.log" || true
+                  fi
+                done < "$BUILD_DIR/Testing/Temporary/LastTestsFailed.log"
+              fi
+              if [ -f "$BUILD_DIR/Testing/Temporary/LastTest.log" ]; then
+                cat "$BUILD_DIR/Testing/Temporary/LastTest.log" >> "$GITHUB_STEP_SUMMARY"
+                FAIL_LOG=$(tail -n 35 "$BUILD_DIR/Testing/Temporary/LastTest.log" | tr '\r\n' ' ')
+                echo "::error title=LastTest Log ($SAN_NAME)::$FAIL_LOG"
+              fi
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              echo "::endgroup::"
+              return 1
+            fi
+            echo "::endgroup::"
+          }
+
+          FAILED=0
+          run_sanitizer "ASan + UBSan" "build-asan" "Debug" -DENABLE_ASAN=ON -DENABLE_UBSAN=ON -DBUILD_BENCHMARKS=OFF || FAILED=1
+          run_sanitizer "TSan" "build-tsan" "RelWithDebInfo" -DENABLE_TSAN=ON -DBUILD_BENCHMARKS=OFF || FAILED=1
+          exit "$FAILED"
+
+      - name: Upload Test Logs on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-sanitizers-macos-26
+          path: |
+            build-asan/Testing/Temporary/
+            build-tsan/Testing/Temporary/
