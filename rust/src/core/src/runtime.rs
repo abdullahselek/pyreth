@@ -1,7 +1,21 @@
 use log;
 use ort::environment::Environment;
 use ort::logging::LogLevel;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusCode {
+    BackendError,
+    InternalError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusError {
+    pub code: StatusCode,
+    pub message: String,
+}
+
+pub type Status = Result<(), StatusError>;
 
 pub fn to_ort_logging_level(log_level: log::Level) -> LogLevel {
     match log_level {
@@ -26,6 +40,31 @@ pub struct Runtime {
 impl Runtime {
     fn init_env(_log_level: LogLevel, log_id: &str) -> ort::Result<Environment> {
         ort::init().with_name(log_id).build()
+    }
+
+    pub fn instance() -> &'static Self {
+        static INSTANCE: OnceLock<Runtime> = OnceLock::new();
+        INSTANCE.get_or_init(Runtime::new)
+    }
+
+    pub fn init(&self, log_level: log::Level, log_id: &str) -> Status {
+        let mut inner = self.inner.lock().map_err(|_| StatusError {
+            code: StatusCode::InternalError,
+            message: "Internal error initializing ONNX Runtime environment".to_string(),
+        })?;
+
+        inner.log_level = to_ort_logging_level(log_level);
+        inner.log_id = log_id.to_string();
+
+        if inner.env.is_none() {
+            let env = Self::init_env(inner.log_level, &inner.log_id).map_err(|e| StatusError {
+                code: StatusCode::BackendError,
+                message: format!("Failed to initialize ONNX Runtime environment: {e}"),
+            })?;
+            inner.env = Some(env);
+        }
+
+        Ok(())
     }
 
     pub fn new() -> Self {
@@ -73,6 +112,18 @@ mod tests {
             runtime::to_ort_logging_level(log::Level::Debug),
             ort::logging::LogLevel::Verbose
         );
+    }
+
+    #[test]
+    fn test_runtime_singletion() {
+        let runtime: &runtime::Runtime = runtime::Runtime::instance();
+        assert!(runtime.ensure_initialized().is_ok())
+    }
+
+    #[test]
+    fn test_runtime_init() {
+        let status = runtime::Runtime::instance().init(log::Level::Info, "PyrethTests");
+        assert!(status.is_ok());
     }
 
     #[test]
