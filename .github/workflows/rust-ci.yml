@@ -1,0 +1,100 @@
+name: Rust CI
+
+# Cancel a superseded run on the same branch/PR so we don't waste runner time.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Allow manual runs from the "Actions" tab.
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  standards:
+    name: Formatting & Linting (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Check formatting (rustfmt)
+        run: |
+          cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+          cargo fmt --manifest-path rust/src/core/Cargo.toml -- --check
+
+      - name: Check lints (clippy)
+        run: |
+          cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path rust/src/core/Cargo.toml --all-targets -- -D warnings
+
+  build_and_test:
+    name: Build & test (${{ matrix.target }})
+    needs: [standards]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Keep going if one OS fails, so we get signal from all targets in one run.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Run tests
+        run: cargo test --manifest-path rust/Cargo.toml --workspace
+
+      - name: Build release
+        run: cargo build --manifest-path rust/Cargo.toml --workspace --release
+
+      - name: Package artifact (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C rust/target/release -czf "dist/pyreth-rust-${{ matrix.target }}.tar.gz" pyreth-core
+
+      - name: Package artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path rust/target/release/pyreth-core.exe -DestinationPath "dist/pyreth-rust-${{ matrix.target }}.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pyreth-rust-${{ matrix.target }}
+          path: dist/pyreth-rust-${{ matrix.target }}.*
