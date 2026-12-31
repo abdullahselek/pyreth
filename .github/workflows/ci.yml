@@ -8,7 +8,21 @@ concurrency:
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "rust/**"
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
+      - ".github/workflows/rust-*.yml"
+      - ".github/workflows/release.yml"
   pull_request:
+    paths-ignore:
+      - "rust/**"
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
+      - ".github/workflows/rust-*.yml"
+      - ".github/workflows/release.yml"
   # Allow manual runs from the "Actions" tab.
   workflow_dispatch:
 
